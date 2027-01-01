@@ -12,6 +12,8 @@ spec:
         value: "0.8"
       - name: version-code     # à changer si vous modifiez le code ou l'image
         value: v1
+      - name: depot            # dépôt GitHub qui reçoit la pull request
+        value: chamayoussef/mlops-argo
   templates:
     - name: pipeline
       dag:
@@ -55,6 +57,14 @@ spec:
               artifacts:
                 - name: modele
                   from: "{{tasks.entrainer.outputs.artifacts.modele}}"
+          - name: proposer
+            template: proposer
+            dependencies: [evaluer, enregistrer]
+            when: "{{tasks.evaluer.outputs.parameters.pr-auc}} >= {{workflow.parameters.seuil-pr-auc}}"
+            arguments:
+              parameters:
+                - name: pr-auc
+                  value: "{{tasks.evaluer.outputs.parameters.pr-auc}}"
 
     - name: valider
       inputs:
@@ -206,3 +216,84 @@ spec:
             value: "true"
           - name: GIT_PYTHON_REFRESH   # masque le message "Git introuvable"
             value: quiet
+
+    - name: proposer   # ouvre la pull request qui déploie le nouveau modèle
+      retryStrategy:
+        limit: "2"
+        backoff:
+          duration: "15s"
+          factor: "2"
+      inputs:
+        parameters:
+          - name: pr-auc
+      script:
+        image: python:3.12-slim
+        command: [python]
+        env:
+          - name: GITHUB_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: github-token
+                key: token
+        source: |
+          import base64, json, os, sys, urllib.error, urllib.request
+
+          depot = "{{workflow.parameters.depot}}"
+          workflow = "{{workflow.name}}"
+          pr_auc = float("{{inputs.parameters.pr-auc}}")
+          chemin = "deploiement/modele.yaml"
+
+          def appel(url, methode="GET", corps=None, entetes=None, tolere=()):
+              donnees = json.dumps(corps).encode() if corps else None
+              req = urllib.request.Request(url, data=donnees, method=methode, headers=entetes or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  if e.code in tolere:
+                      return None
+                  sys.exit(f"Erreur {e.code} sur {methode} {url} : {e.read().decode()[:300]}")
+
+          def github(route, methode="GET", corps=None, tolere=()):
+              entetes = {"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"].strip(),
+                         "Accept": "application/vnd.github+json", "User-Agent": "argo-pipeline"}
+              return appel(f"https://api.github.com/repos/{depot}/{route}", methode, corps, entetes, tolere)
+
+          # 1. Quelle version vient d'être enregistrée dans MLflow ?
+          api = "http://mlflow:5000/api/2.0/mlflow"
+          mv = appel(f"{api}/registered-models/alias?name=fraude&alias=candidat")["model_version"]
+          run = appel(f"{api}/runs/get?run_id={mv['run_id']}")["run"]
+          if run["info"].get("run_name") != workflow:
+              sys.exit("L'alias 'candidat' appartient à une autre exécution : relancez le pipeline")
+          version = mv["version"]
+
+          # 2. Nouvelle branche, fichier de configuration, pull request
+          branche = f"modele-v{version}-{workflow}"
+          base = github("git/ref/heads/main")["object"]["sha"]
+          github("git/refs", "POST", {"ref": f"refs/heads/{branche}", "sha": base}, tolere=(422,))
+
+          contenu = "\n".join([
+              "apiVersion: v1",
+              "kind: ConfigMap",
+              "metadata:",
+              "  name: modele-fraude",
+              "data:",
+              f'  version: "{version}"',
+              f'  pr-auc: "{pr_auc:.4f}"',
+              f'  run-id: "{mv["run_id"]}"',
+              f'  workflow: "{workflow}"',
+              "",
+          ])
+          ancien = github(f"contents/{chemin}?ref={branche}", tolere=(404,))
+          corps = {"message": f"Déployer le modèle fraude v{version}",
+                   "content": base64.b64encode(contenu.encode()).decode(), "branch": branche}
+          if ancien:
+              corps["sha"] = ancien["sha"]
+          github(f"contents/{chemin}", "PUT", corps)
+
+          pr = github("pulls", "POST", {
+              "title": f"Déployer le modèle fraude v{version} (PR-AUC {pr_auc:.4f})",
+              "head": branche, "base": "main",
+              "body": f"Modèle produit par le workflow {workflow}. Approuver pour déployer."},
+              tolere=(422,))
+          print("Pull request :", pr["html_url"] if pr else "déjà ouverte pour cette branche")

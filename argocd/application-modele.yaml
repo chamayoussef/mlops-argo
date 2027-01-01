@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: modele-fraude
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/chamayoussef/mlops-argo.git
+    targetRevision: main
+    path: deploiement
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
