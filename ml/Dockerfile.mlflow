@@ -1,0 +1,3 @@
+FROM fraude-ml:v1
+RUN pip install --no-cache-dir --default-timeout=120 --retries=10 mlflow==3.19.0 boto3==1.45.11 pandas==3.0.5
+COPY register.py ./

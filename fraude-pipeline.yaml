@@ -1,0 +1,208 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: fraude-pipeline
+spec:
+  entrypoint: pipeline
+  arguments:
+    parameters:
+      - name: fichier          # nom du fichier dans le bucket MinIO
+        value: fraud_sample.csv
+      - name: seuil-pr-auc     # qualité minimale pour accepter le modèle
+        value: "0.8"
+      - name: version-code     # à changer si vous modifiez le code ou l'image
+        value: v1
+  templates:
+    - name: pipeline
+      dag:
+        tasks:
+          - name: valider
+            template: valider
+          - name: preparer
+            template: preparer
+            dependencies: [valider]
+            arguments:
+              parameters:
+                - name: empreinte
+                  value: "{{tasks.valider.outputs.parameters.empreinte}}"
+          - name: entrainer
+            template: entrainer
+            dependencies: [preparer]
+            arguments:
+              parameters:
+                - name: empreinte
+                  value: "{{tasks.valider.outputs.parameters.empreinte}}"
+              artifacts:
+                - name: train
+                  from: "{{tasks.preparer.outputs.artifacts.train}}"
+          - name: evaluer
+            template: evaluer
+            dependencies: [entrainer]
+            arguments:
+              artifacts:
+                - name: test
+                  from: "{{tasks.preparer.outputs.artifacts.test}}"
+                - name: modele
+                  from: "{{tasks.entrainer.outputs.artifacts.modele}}"
+          - name: enregistrer
+            template: enregistrer
+            dependencies: [evaluer]
+            when: "{{tasks.evaluer.outputs.parameters.pr-auc}} >= {{workflow.parameters.seuil-pr-auc}}"
+            arguments:
+              parameters:
+                - name: pr-auc
+                  value: "{{tasks.evaluer.outputs.parameters.pr-auc}}"
+              artifacts:
+                - name: modele
+                  from: "{{tasks.entrainer.outputs.artifacts.modele}}"
+
+    - name: valider
+      inputs:
+        artifacts:
+          - name: donnees
+            path: /tmp/donnees.csv
+            s3:
+              key: "{{workflow.parameters.fichier}}"
+      script:
+        image: python:3.12-slim
+        command: [python]
+        source: |
+          import csv, hashlib, sys
+
+          requises = {"unix_time", "category", "amt", "is_fraud"}
+          n = fraudes = 0
+          with open("/tmp/donnees.csv", newline="", encoding="utf-8") as f:
+              lecteur = csv.DictReader(f)
+              manquantes = requises - set(lecteur.fieldnames or [])
+              if manquantes:
+                  sys.exit(f"Colonnes manquantes : {sorted(manquantes)}")
+              for ligne in lecteur:
+                  n += 1
+                  if any(ligne[c] in ("", None) for c in requises):
+                      sys.exit(f"Valeur vide à la ligne {n}")
+                  if ligne["is_fraud"] not in ("0", "1") or float(ligne["amt"]) <= 0:
+                      sys.exit(f"Valeur invalide à la ligne {n}")
+                  fraudes += ligne["is_fraud"] == "1"
+          if n < 1000 or fraudes == 0:
+              sys.exit(f"Données insuffisantes : {n} lignes, {fraudes} fraudes")
+          print(f"Données valides : {n} lignes, {fraudes} fraudes ({100 * fraudes / n:.2f} %)")
+
+          with open("/tmp/donnees.csv", "rb") as f:
+              empreinte = hashlib.file_digest(f, "sha256").hexdigest()[:16]
+          with open("/tmp/empreinte.txt", "w") as f:
+              f.write(empreinte)
+          print(f"Empreinte des données : {empreinte}")
+      outputs:
+        parameters:
+          - name: empreinte
+            valueFrom:
+              path: /tmp/empreinte.txt
+
+    - name: preparer
+      memoize:
+        key: "preparer-{{workflow.parameters.version-code}}-{{inputs.parameters.empreinte}}"
+        maxAge: "24h"
+        cache:
+          configMap:
+            name: cache-fraude
+      inputs:
+        parameters:
+          - name: empreinte
+        artifacts:
+          - name: donnees
+            path: /tmp/donnees.csv
+            s3:
+              key: "{{workflow.parameters.fichier}}"
+      script:
+        image: python:3.12-slim
+        command: [python]
+        source: |
+          import csv
+
+          with open("/tmp/donnees.csv", newline="", encoding="utf-8") as f:
+              lecteur = csv.DictReader(f)
+              colonnes = lecteur.fieldnames
+              lignes = sorted(lecteur, key=lambda l: int(l["unix_time"]))
+
+          # Découpage dans le temps : 80 % anciennes, 20 % récentes
+          coupure = int(len(lignes) * 0.8)
+          for nom, partie in (("train", lignes[:coupure]), ("test", lignes[coupure:])):
+              with open(f"/tmp/{nom}.csv", "w", newline="", encoding="utf-8") as f:
+                  w = csv.DictWriter(f, fieldnames=colonnes)
+                  w.writeheader()
+                  w.writerows(partie)
+              fraudes = sum(l["is_fraud"] == "1" for l in partie)
+              print(f"{nom} : {len(partie)} lignes, {fraudes} fraudes, "
+                    f"du {partie[0]['trans_date_trans_time']} au {partie[-1]['trans_date_trans_time']}")
+      outputs:
+        artifacts:
+          - name: train
+            path: /tmp/train.csv
+            archive:
+              none: {}
+          - name: test
+            path: /tmp/test.csv
+            archive:
+              none: {}
+
+    - name: entrainer   # pas de cache ici : il bloquait le workflow avec les reprises
+      retryStrategy:
+        limit: "2"
+        backoff:
+          duration: "10s"
+          factor: "2"
+      inputs:
+        parameters:
+          - name: empreinte
+        artifacts:
+          - name: train
+            path: /tmp/train.csv
+      container:
+        image: fraude-ml:v1
+        command: [python, /app/train.py]
+      outputs:
+        artifacts:
+          - name: modele
+            path: /tmp/modele.joblib
+            archive:
+              none: {}
+
+    - name: evaluer
+      inputs:
+        artifacts:
+          - name: test
+            path: /tmp/test.csv
+          - name: modele
+            path: /tmp/modele.joblib
+      container:
+        image: fraude-ml:v1
+        command: [python, /app/evaluate.py]
+      outputs:
+        parameters:
+          - name: pr-auc
+            valueFrom:
+              path: /tmp/pr_auc.txt
+
+    - name: enregistrer
+      retryStrategy:
+        limit: "2"
+        backoff:
+          duration: "15s"
+          factor: "2"
+      inputs:
+        parameters:
+          - name: pr-auc
+        artifacts:
+          - name: modele
+            path: /tmp/modele.joblib
+      container:
+        image: fraude-ml:v2
+        command: [python, /app/register.py]
+        args: ["{{inputs.parameters.pr-auc}}", "{{workflow.name}}"]
+        env:
+          - name: MLFLOW_TRACKING_URI
+            value: http://mlflow:5000
+          - name: MLFLOW_DISABLE_TELEMETRY
+            value: "true"
+          - name: GIT_PYTHON_REFRESH   # masque le message "Git introuvable"
+            value: quiet

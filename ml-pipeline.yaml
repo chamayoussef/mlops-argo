@@ -1,0 +1,99 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: ml-pipeline
+spec:
+  entrypoint: pipeline
+  arguments:
+    parameters:
+      - {name: n-lignes, value: "200"}
+      - {name: seuil-rmse, value: "1.5"}
+      - {name: taux-echec, value: "0"}   # 0.5 = simule des pannes
+  templates:
+    - name: pipeline
+      dag:
+        tasks:
+          - name: valider
+            template: valider
+          - name: entrainer
+            template: entrainer
+            dependencies: [valider]
+          - name: evaluer
+            template: evaluer
+            dependencies: [entrainer]
+            arguments:
+              parameters:
+                - {name: modele, value: "{{tasks.entrainer.outputs.parameters.modele}}"}
+          - name: enregistrer
+            template: enregistrer
+            dependencies: [entrainer, evaluer]
+            when: "{{tasks.evaluer.outputs.parameters.rmse}} < {{workflow.parameters.seuil-rmse}}"
+            arguments:
+              parameters:
+                - {name: modele, value: "{{tasks.entrainer.outputs.parameters.modele}}"}
+
+    - name: valider
+      script:
+        image: python:3.12-slim
+        command: [python]
+        source: |
+          n = int("{{workflow.parameters.n-lignes}}")
+          if n < 50:
+              raise SystemExit(f"Données insuffisantes : {n} lignes")
+          print(f"Validation OK : {n} lignes")
+
+    - name: entrainer
+      retryStrategy:
+        limit: "3"
+        retryPolicy: Always
+        backoff: {duration: "5s", factor: "2", maxDuration: "2m"}
+      script:
+        image: python:3.12-slim
+        command: [python]
+        source: |
+          import json, random
+          if random.random() < float("{{workflow.parameters.taux-echec}}"):
+              raise SystemExit("Panne simulée")
+          rng = random.Random(42)
+          X = [rng.uniform(0, 10) for _ in range(int("{{workflow.parameters.n-lignes}}"))]
+          y = [3 * x + 5 + rng.gauss(0, 1) for x in X]
+          mx, my = sum(X) / len(X), sum(y) / len(y)
+          a = sum((x - mx) * (v - my) for x, v in zip(X, y)) / sum((x - mx) ** 2 for x in X)
+          modele = {"a": a, "b": my - a * mx}
+          print("Modèle :", modele)
+          with open("/tmp/modele.json", "w") as f:
+              json.dump(modele, f)
+      outputs:
+        parameters:
+          - name: modele
+            valueFrom: {path: /tmp/modele.json}
+
+    - name: evaluer
+      inputs:
+        parameters: [{name: modele}]
+      script:
+        image: python:3.12-slim
+        command: [python]
+        source: |
+          import json, math, random
+          m = json.loads('{{inputs.parameters.modele}}')
+          rng = random.Random(7)
+          X = [rng.uniform(0, 10) for _ in range(100)]
+          err = [(3 * x + 5 + rng.gauss(0, 1) - (m["a"] * x + m["b"])) ** 2 for x in X]
+          rmse = math.sqrt(sum(err) / len(err))
+          print("RMSE :", rmse)
+          with open("/tmp/rmse.txt", "w") as f:
+              f.write(str(rmse))
+      outputs:
+        parameters:
+          - name: rmse
+            valueFrom: {path: /tmp/rmse.txt}
+
+    - name: enregistrer
+      inputs:
+        parameters: [{name: modele}]
+      script:
+        image: python:3.12-slim
+        command: [python]
+        source: |
+          print('Modèle accepté (MLflow viendra en partie 2) : {{inputs.parameters.modele}}')

@@ -1,0 +1,16 @@
+# Monte le volume dans le MinIO installé par le quick-start
+spec:
+  strategy:
+    type: Recreate      # l'ancien pod s'arrête avant le nouveau
+    rollingUpdate: null
+  template:
+    spec:
+      containers:
+        - name: main
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: minio-data
