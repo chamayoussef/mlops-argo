@@ -1,0 +1,19 @@
+# Argo CD surveille le dossier "pipeline" du dépôt et l'applique au cluster
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: pipeline-fraude
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/chamayoussef/mlops-argo.git
+    targetRevision: main
+    path: pipeline
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+  syncPolicy:
+    automated:
+      prune: false      # ne supprime rien dans le cluster
+      selfHeal: true    # annule les modifications faites à la main
