@@ -3,4 +3,7 @@ kind: ConfigMap
 metadata:
   name: modele-fraude
 data:
-  version: "0"
+  version: "8"
+  pr-auc: "0.9278"
+  run-id: "c6aec70f4a8c406487f7532688fc7e39"
+  workflow: "fraude-pipeline-l8qkd"
