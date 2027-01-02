@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: api-fraude:v1
+          image: api-fraude:v2
           command: [python, /app/serve.py]
           env:
             - name: MODEL_VERSION

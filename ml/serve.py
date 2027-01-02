@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import mlflow
 import pandas as pd
 
+from features import construire  # même calcul qu'à l'entraînement
+
 VERSION = os.environ["MODEL_VERSION"]
 SEUIL = float(os.environ.get("SEUIL_DECISION", "0.5"))
 modele = mlflow.sklearn.load_model(f"models:/fraude/{VERSION}")
@@ -37,7 +39,7 @@ class Api(BaseHTTPRequestHandler):
             w.writeheader()
             w.writerow(tx)
             tampon.seek(0)
-            proba = float(modele.predict_proba(pd.read_csv(tampon))[0, 1])
+            proba = float(modele.predict_proba(construire(pd.read_csv(tampon)))[0, 1])
         except Exception as e:
             print("Erreur :", repr(e), flush=True)
             return self.repondre(400, {"erreur": repr(e)})
