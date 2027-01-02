@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - modele.yaml
+  - api.yaml
+replacements:
+  # La pull request ne modifie que modele.yaml : la version est recopiée dans le Rollout
+  - source:
+      kind: ConfigMap
+      name: modele-fraude
+      fieldPath: data.version
+    targets:
+      - select: {kind: Rollout, name: api-fraude}
+        fieldPaths:
+          - spec.template.spec.containers.[name=api].env.[name=MODEL_VERSION].value

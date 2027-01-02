@@ -1,0 +1,2 @@
+FROM fraude-ml:v2
+COPY serve.py /app/serve.py
