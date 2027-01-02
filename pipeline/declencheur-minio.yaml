@@ -1,0 +1,59 @@
+# Un fichier nouveau*.csv déposé dans my-bucket lance l'entraînement sur ce fichier
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: minio
+spec:
+  minio:
+    nouvelles-donnees:
+      endpoint: minio:9000
+      insecure: true
+      bucket:
+        name: my-bucket
+      events:
+        - s3:ObjectCreated:Put
+        - s3:ObjectCreated:CompleteMultipartUpload
+      filter:
+        prefix: nouveau
+        suffix: .csv
+      accessKey:
+        name: my-minio-cred
+        key: accesskey
+      secretKey:
+        name: my-minio-cred
+        key: secretkey
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: minio
+spec:
+  template:
+    serviceAccountName: lanceur-pipeline
+  dependencies:
+    - name: depot
+      eventSourceName: minio
+      eventName: nouvelles-donnees
+  triggers:
+    - template:
+        name: lancer-pipeline
+        k8s:
+          operation: create
+          source:
+            resource:
+              apiVersion: argoproj.io/v1alpha1
+              kind: Workflow
+              metadata:
+                generateName: fraude-minio-
+              spec:
+                workflowTemplateRef:
+                  name: fraude-pipeline
+                arguments:
+                  parameters:
+                    - name: fichier
+                      value: remplace-par-le-nom-recu
+          parameters:
+            - src:
+                dependencyName: depot
+                dataKey: notification.0.s3.object.key
+              dest: spec.arguments.parameters.0.value
