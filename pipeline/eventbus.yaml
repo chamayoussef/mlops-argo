@@ -1,0 +1,38 @@
+# Le "facteur" qui transporte les événements des sources vers les sensors
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: default
+spec:
+  jetstream:
+    version: "2.10.10"
+    replicas: 1            # un seul serveur : suffisant pour un laboratoire
+    streamConfig: |
+      replicas: 1
+---
+# Droit accordé aux sensors : créer des workflows
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lanceur-pipeline
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: lanceur-pipeline
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [workflows]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lanceur-pipeline
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: lanceur-pipeline
+subjects:
+  - kind: ServiceAccount
+    name: lanceur-pipeline

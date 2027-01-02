@@ -1,0 +1,34 @@
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: horaire
+spec:
+  calendar:
+    entrainement:
+      schedule: "*/10 * * * *"   # démonstration ; ensuite "0 2 * * *" (chaque nuit)
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: horaire
+spec:
+  template:
+    serviceAccountName: lanceur-pipeline
+  dependencies:
+    - name: heure
+      eventSourceName: horaire
+      eventName: entrainement
+  triggers:
+    - template:
+        name: lancer-pipeline
+        k8s:
+          operation: create
+          source:
+            resource:
+              apiVersion: argoproj.io/v1alpha1
+              kind: Workflow
+              metadata:
+                generateName: fraude-horaire-
+              spec:
+                workflowTemplateRef:
+                  name: fraude-pipeline
