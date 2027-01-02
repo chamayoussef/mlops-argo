@@ -5,7 +5,7 @@ metadata:
 spec:
   calendar:
     entrainement:
-      schedule: "*/10 * * * *"   # démonstration ; ensuite "0 2 * * *" (chaque nuit)
+      schedule: "0 2 * * *"   # démonstration ; ensuite "0 2 * * *" (chaque nuit)
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Sensor
