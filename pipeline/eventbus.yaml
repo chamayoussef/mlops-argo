@@ -5,7 +5,7 @@ metadata:
   name: default
 spec:
   jetstream:
-    version: "2.10.10"
+    version: "2.10.29"
     replicas: 1            # un seul serveur : suffisant pour un laboratoire
     streamConfig: |
       replicas: 1
