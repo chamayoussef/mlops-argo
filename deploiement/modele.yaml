@@ -3,7 +3,7 @@ kind: ConfigMap
 metadata:
   name: modele-fraude
 data:
-  version: "9"
+  version: "11"
   pr-auc: "0.9278"
-  run-id: "bc10d439473b44148935bf408cc7866e"
-  workflow: "fraude-horaire-86445"
+  run-id: "183c385b51a14b47b49b93f2514feb7e"
+  workflow: "fraude-minio-56n5z"
